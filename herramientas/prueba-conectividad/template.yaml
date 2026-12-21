@@ -1,0 +1,83 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Poseidon - HERRAMIENTA de prueba de conectividad hacia el RNDC (poseidon-prueba-conectividad). Corre en la MISMA
+  red que el worker (subredes privadas + SG + NAT) y solo resuelve DNS y abre/cierra TCP; no envia credenciales.
+  Sin API Gateway ni disparadores: se invoca a mano. Se despliega para probar y se borra el stack despues.
+
+Parameters:
+  # --- Infraestructura existente (valores del inventario, seccion 2 de la guia) ---
+  SubnetIds:
+    Type: CommaDelimitedList
+    Default: subnet-030af59e291a2a71a,subnet-092e8abf56c9d9ecf
+    Description: Subredes privadas A y B.
+  SecurityGroupId:
+    Type: String
+    Default: sg-0f15e6948d4b19121
+    Description: ID de poseidon-sg-lambda (sg-0f15e6948d4b19121, el mismo de lambda-poseidon-me-prod).
+  Runtime:
+    Type: String
+    Default: nodejs22.x
+    Description: Mismo runtime que lambda-poseidon-me-prod (nodejs22.x). La entrega pide Node.js >= 20.
+  Arquitectura:
+    Type: String
+    Default: arm64
+    AllowedValues: [x86_64, arm64]
+    Description: Misma arquitectura que lambda-poseidon-me-prod (arm64).
+
+  ProxySecretArn:
+    Type: String
+    Default: ''
+    Description: ARN completo del secreto del proxy de pruebas (solo lectura). Vacio = el modo proxy no puede leerlo.
+
+  RndcTenantSecretArn:
+    Type: String
+    Default: ''
+    Description: ARN del secreto RNDC de pruebas de la empresa demo (solo lectura). Vacio = el modo real no puede leerlo.
+
+Conditions:
+  TieneRndc: !Not [!Equals [!Ref RndcTenantSecretArn, '']]
+  TieneProxy: !Not [!Equals [!Ref ProxySecretArn, '']]
+
+Resources:
+  PruebaConectividadFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: poseidon-prueba-conectividad
+      Description: Prueba temporal de DNS y TCP hacia el RNDC desde la red del worker
+      CodeUri: src/
+      Handler: index.handler
+      Runtime: !Ref Runtime
+      Architectures: [!Ref Arquitectura]
+      MemorySize: 128
+      Timeout: 90
+      VpcConfig:
+        SubnetIds: !Ref SubnetIds
+        SecurityGroupIds:
+          - !Ref SecurityGroupId
+      Environment:
+        Variables:
+          RNDC_PROXY_SECRET_ARN: !Ref ProxySecretArn
+          RNDC_TENANT_SECRET_ARN: !Ref RndcTenantSecretArn
+      Policies:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+        - !If
+          - TieneProxy
+          - Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref ProxySecretArn
+          - !Ref AWS::NoValue
+        - !If
+          - TieneRndc
+          - Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref RndcTenantSecretArn
+          - !Ref AWS::NoValue
+
+  PruebaConectividadLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/poseidon-prueba-conectividad
+      RetentionInDays: 7
